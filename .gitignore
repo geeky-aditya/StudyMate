@@ -1,0 +1,19 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+
+# Environment files (keep .env and backend/.env out of Git)
+.env
+.env.*
+backend/.env
+!.env.example
+
+# Python backend artifacts
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+backend/.studymate_storage/

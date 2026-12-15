@@ -4,19 +4,32 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
+  Loader2,
   Send,
   Trash2,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import { MarkdownContent } from '../components/MarkdownContent';
-import type { ChatMessage, NavSection, UploadedDocument } from '../types/study';
+import type {
+  AgentTraceStep,
+  ChatMessage,
+  DocumentListItem,
+  McpToolInfo,
+  NavSection,
+  UploadedDocument,
+} from '../types/study';
 
 interface ChatPageProps {
   activeDoc: UploadedDocument | null;
+  documents: DocumentListItem[];
+  mcpTools: McpToolInfo[];
   messages: ChatMessage[];
+  liveTrace: AgentTraceStep[];
   isSending: boolean;
   onSendMessage: (message: string) => Promise<void>;
   onClearChat: () => void;
@@ -24,24 +37,12 @@ interface ChatPageProps {
   onTriggerUpload: () => void;
 }
 
-const STARTER_PROMPTS = [
-  {
-    title: 'Explain core concepts',
-    prompt: 'Explain the main concepts in these notes in simple terms.',
-  },
-  {
-    title: 'High-yield exam review',
-    prompt: 'Summarize the most important points I should remember for an exam.',
-  },
-  {
-    title: 'Quick self-test',
-    prompt: 'Generate a 5-question multiple-choice quiz from these notes.',
-  },
-];
-
 export function ChatPage({
   activeDoc,
+  documents,
+  mcpTools,
   messages,
+  liveTrace,
   isSending,
   onSendMessage,
   onClearChat,
@@ -50,12 +51,13 @@ export function ChatPage({
 }: ChatPageProps) {
   const [input, setInput] = useState('');
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const [showToolsCatalog, setShowToolsCatalog] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isSending]);
+  }, [messages, liveTrace, isSending]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +77,26 @@ export function ChatPage({
     setExpandedTraces((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const starterPrompts = [
+    {
+      title: 'Explain with citations',
+      prompt: 'Explain the main concepts in these notes with exact details from the text.',
+    },
+    {
+      title: 'Summarize & quiz me',
+      prompt: 'Give me an exam-cram summary and a 5-question practice quiz.',
+    },
+    documents.length >= 2
+      ? {
+          title: 'Compare uploaded PDFs',
+          prompt: 'Compare this document with my other uploaded PDF and highlight key differences.',
+        }
+      : {
+          title: '3-day study plan',
+          prompt: 'Build a focused 3-day study plan based on these notes.',
+        },
+  ];
+
   if (!activeDoc) {
     return (
       <div className="mx-auto max-w-3xl rounded-2xl bg-white border border-slate-200/90 shadow-xs p-10 text-center">
@@ -85,7 +107,7 @@ export function ChatPage({
           Upload study notes to start chatting
         </h2>
         <p className="mt-2 text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-          StudyMate AI answers your questions directly from your PDF material using its MCP tools and agent orchestration.
+          StudyMate AI discovers MCP tools dynamically, retrieves matching passages, and chains multi-step study actions across your PDFs.
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -110,27 +132,63 @@ export function ChatPage({
 
   return (
     <div className="mx-auto flex h-[calc(100vh-8.5rem)] max-w-4xl flex-col rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 bg-slate-50/70">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold text-slate-900">AI Study Assistant</h2>
-          <p className="text-xs text-slate-500 truncate">
-            Grounded in <span className="font-medium text-slate-700">{activeDoc.filename}</span> ·{' '}
-            <span className="font-mono tabular-nums">
-              {activeDoc.pageCount}p · {activeDoc.wordCount.toLocaleString()} words
-            </span>
-          </p>
+      <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-slate-900">AI Study Agent</h2>
+            <p className="text-xs text-slate-500 truncate">
+              Grounded in <span className="font-medium text-slate-700">{activeDoc.filename}</span> ·{' '}
+              <span className="font-mono tabular-nums">
+                {activeDoc.pageCount}p · {activeDoc.wordCount.toLocaleString()} words
+              </span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {mcpTools.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowToolsCatalog((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap"
+              >
+                <Wrench className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                <span>
+                  MCP Tools (<span className="font-mono tabular-nums">{mcpTools.length}</span>)
+                </span>
+                {showToolsCatalog ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
+
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearChat}
+                disabled={isSending}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-red-600 hover:border-red-200 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Clear Chat</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {messages.length > 0 && (
-          <button
-            type="button"
-            onClick={onClearChat}
-            disabled={isSending}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-red-600 hover:border-red-200 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Clear Chat</span>
-          </button>
+        {showToolsCatalog && mcpTools.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {mcpTools.map((tool) => (
+              <div
+                key={tool.name}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+              >
+                <p className="font-mono font-semibold text-slate-900">{tool.name}</p>
+                <p className="mt-0.5 text-slate-600 leading-snug">{tool.description}</p>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 
@@ -142,11 +200,11 @@ export function ChatPage({
                 Ask anything about {activeDoc.filename}
               </h3>
               <p className="mt-1.5 text-sm text-slate-600 max-w-lg mx-auto">
-                The study agent automatically selects the right MCP tool to answer questions, build summaries, or generate practice quizzes.
+                The agent can chain multiple MCP tools in one turn—searching passages, summarizing, quizzing, planning study schedules, or comparing PDFs.
               </p>
             </div>
             <div className="mx-auto max-w-2xl grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
-              {STARTER_PROMPTS.map((item) => (
+              {starterPrompts.map((item) => (
                 <button
                   key={item.title}
                   type="button"
@@ -163,7 +221,7 @@ export function ChatPage({
                     </p>
                   </div>
                   <div className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-slate-500 group-hover:text-blue-700">
-                    <span>Ask now</span>
+                    <span>Run prompt</span>
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </div>
                 </button>
@@ -171,9 +229,15 @@ export function ChatPage({
             </div>
           </div>
         ) : (
-          messages.map((msg) => {
+          messages.map((msg, msgIndex) => {
             const isUser = msg.role === 'user';
             const traceOpen = Boolean(expandedTraces[msg.id]);
+            const isLatestAssistant =
+              !isUser && !msg.isError && msgIndex === messages.length - 1;
+            const toolChainLabel =
+              msg.executedTools && msg.executedTools.length > 0
+                ? msg.executedTools.join(' -> ')
+                : msg.selectedTool;
 
             return (
               <div
@@ -190,7 +254,7 @@ export function ChatPage({
                 )}
 
                 <div
-                  className={`max-w-[90%] sm:max-w-[78%] rounded-2xl px-4 py-3.5 ${
+                  className={`max-w-[90%] sm:max-w-[80%] rounded-2xl px-4 py-3.5 ${
                     isUser
                       ? 'bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-xs'
                       : msg.isError
@@ -211,7 +275,7 @@ export function ChatPage({
                     <>
                       <MarkdownContent content={msg.content} />
 
-                      {(msg.summary || msg.quiz) && (
+                      {(msg.summary || msg.quiz || msg.studyPlan || msg.comparison) && (
                         <div className="mt-3 pt-3 border-t border-slate-200/80 flex flex-wrap gap-2">
                           {msg.summary && (
                             <button
@@ -233,16 +297,49 @@ export function ChatPage({
                               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                           )}
+                          {(msg.studyPlan || msg.comparison) && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('planner')}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 transition-colors"
+                            >
+                              <span>Open Study Planner</span>
+                              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       )}
 
+                      {isLatestAssistant &&
+                        !isSending &&
+                        msg.followUpSuggestions &&
+                        msg.followUpSuggestions.length > 0 && (
+                          <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-2">
+                            <p className="text-[11px] font-semibold text-slate-500">
+                              Suggested next steps
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {msg.followUpSuggestions.map((suggestion) => (
+                                <button
+                                  key={suggestion}
+                                  type="button"
+                                  onClick={() => void onSendMessage(suggestion)}
+                                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 hover:border-blue-300 hover:text-blue-700 transition-colors"
+                                >
+                                  {suggestion}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                       <div className="mt-3 pt-2.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                         <span>
-                          {msg.selectedTool ? (
+                          {toolChainLabel ? (
                             <>
-                              MCP Tool:{' '}
+                              MCP Pipeline:{' '}
                               <span className="font-mono text-slate-700">
-                                {msg.selectedTool}
+                                {toolChainLabel}
                               </span>
                             </>
                           ) : (
@@ -287,12 +384,24 @@ export function ChatPage({
                       </div>
 
                       {traceOpen && msg.trace && (
-                        <ol className="mt-2.5 space-y-1 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl p-2.5">
+                        <ol className="mt-2.5 space-y-1.5 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl p-3">
                           {msg.trace.map((step, index) => (
-                            <li key={`${step.node}-${index}`} className="leading-relaxed">
-                              <span className="font-mono text-slate-800">{step.node}</span>
-                              <span className="mx-1.5 text-slate-400">·</span>
-                              <span>{step.detail}</span>
+                            <li
+                              key={`${step.node}-${index}`}
+                              className="flex items-start justify-between gap-3 leading-relaxed"
+                            >
+                              <div>
+                                <span className="font-mono font-semibold text-slate-800">
+                                  {step.node}
+                                </span>
+                                <span className="mx-1.5 text-slate-400">·</span>
+                                <span>{step.detail}</span>
+                              </div>
+                              {typeof step.durationMs === 'number' && (
+                                <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                                  {step.durationMs}ms
+                                </span>
+                              )}
                             </li>
                           ))}
                         </ol>
@@ -313,15 +422,41 @@ export function ChatPage({
             >
               SM
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3">
-              <div className="flex items-center gap-2 text-sm text-slate-600">
-                <span>Analyzing your notes</span>
-                <span className="inline-flex items-center gap-1" aria-hidden="true">
-                  <span className="h-1.5 w-1.5 rounded-full bg-blue-600 typing-dot-1" />
-                  <span className="h-1.5 w-1.5 rounded-full bg-violet-600 typing-dot-2" />
-                  <span className="h-1.5 w-1.5 rounded-full bg-blue-600 typing-dot-3" />
-                </span>
+            <div className="w-full max-w-[80%] rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" aria-hidden="true" />
+                <span>Running StudyMate AI agent pipeline...</span>
               </div>
+
+              {liveTrace.length > 0 && (
+                <ol className="space-y-1.5 border-t border-slate-200/80 pt-2.5 text-xs text-slate-600">
+                  {liveTrace.map((step, index) => (
+                    <li
+                      key={`${step.node}-${index}`}
+                      className="flex items-start justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2">
+                        <CheckCircle2
+                          className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {step.node}
+                          </span>
+                          <span className="mx-1.5 text-slate-400">·</span>
+                          <span>{step.detail}</span>
+                        </div>
+                      </div>
+                      {typeof step.durationMs === 'number' && (
+                        <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                          {step.durationMs}ms
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
             </div>
           </div>
         )}
@@ -343,7 +478,7 @@ export function ChatPage({
                 void handleSubmit(e);
               }
             }}
-            placeholder={`Ask a question about ${activeDoc.filename} (Enter to send, Shift+Enter for newline)...`}
+            placeholder={`Ask a question, request a study plan, or chain tools on ${activeDoc.filename}...`}
             disabled={isSending}
             className="flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />

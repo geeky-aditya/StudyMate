@@ -4,21 +4,29 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Sidebar } from './components/Sidebar';
 import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { PlannerPage } from './pages/PlannerPage';
 import { QuizPage } from './pages/QuizPage';
 import { SummariesPage } from './pages/SummariesPage';
 import {
   deleteDocument,
+  fetchAgentHealth,
   fetchDocuments,
+  requestDocumentComparison,
+  requestStudyPlan,
   requestStudyQuiz,
   requestStudySummary,
-  sendAgentChatMessage,
+  streamAgentChatMessage,
   uploadPdfFile,
 } from './services/api';
 import type {
+  AgentTraceStep,
   ChatMessage,
+  DocumentComparison,
   DocumentListItem,
+  McpToolInfo,
   NavSection,
   QuizDifficulty,
+  StudyPlan,
   StudyQuiz,
   StudySummary,
   SummaryFocus,
@@ -30,18 +38,21 @@ const SECTION_LABELS: Record<NavSection, string> = {
   chat: 'AI Chat',
   summaries: 'Summaries',
   quiz: 'Quiz Generator',
+  planner: 'Study Planner',
 };
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const [mcpTools, setMcpTools] = useState<McpToolInfo[]>([]);
   const [documents, setDocuments] = useState<DocumentListItem[]>([]);
   const [activeDoc, setActiveDoc] = useState<UploadedDocument | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [chatByDoc, setChatByDoc] = useState<Record<string, ChatMessage[]>>({});
+  const [liveTrace, setLiveTrace] = useState<AgentTraceStep[]>([]);
   const [isChatSending, setIsChatSending] = useState(false);
 
   const [summaryByDoc, setSummaryByDoc] = useState<Record<string, StudySummary>>({});
@@ -55,9 +66,27 @@ export default function App() {
   const [isQuizLoading, setIsQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState<string | null>(null);
 
+  const [planByDoc, setPlanByDoc] = useState<Record<string, StudyPlan>>({});
+  const [timeframeDays, setTimeframeDays] = useState(3);
+  const [weakTopicsInput, setWeakTopicsInput] = useState('');
+  const [isPlanLoading, setIsPlanLoading] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
+
+  const [comparisonByDoc, setComparisonByDoc] = useState<
+    Record<string, DocumentComparison>
+  >({});
+  const [isCompareLoading, setIsCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+
   const headerFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    void fetchAgentHealth().then((health) => {
+      if (health.mcpTools && health.mcpTools.length > 0) {
+        setMcpTools(health.mcpTools);
+      }
+    });
+
     void fetchDocuments()
       .then((docs) => {
         setDocuments(docs);
@@ -123,6 +152,8 @@ export default function App() {
     setUploadError(null);
     setSummaryError(null);
     setQuizError(null);
+    setPlanError(null);
+    setCompareError(null);
   };
 
   const handleDeleteDocument = async (docId: string) => {
@@ -143,7 +174,10 @@ export default function App() {
     }
   };
 
-  const handleSendChat = async (messageText: string) => {
+  const handleSendChat = async (
+    messageText: string,
+    extraWeakTopics?: string[],
+  ) => {
     if (!activeDoc) return;
     const docId = activeDoc.docId;
     const existingMessages = chatByDoc[docId] ?? [];
@@ -159,6 +193,7 @@ export default function App() {
       ...prev,
       [docId]: [...(prev[docId] ?? []), userMsg],
     }));
+    setLiveTrace([]);
     setIsChatSending(true);
 
     try {
@@ -167,17 +202,32 @@ export default function App() {
         .slice(-6)
         .map((m) => ({ role: m.role, content: m.content }));
 
-      const response = await sendAgentChatMessage({
-        message: messageText,
-        docId,
-        history: historyPayload,
-      });
+      const response = await streamAgentChatMessage(
+        {
+          message: messageText,
+          docId,
+          weakTopics: extraWeakTopics,
+          history: historyPayload,
+        },
+        (step) => {
+          setLiveTrace((prev) => [...prev, step]);
+        },
+      );
 
       if (response.summary) {
         setSummaryByDoc((prev) => ({ ...prev, [docId]: response.summary! }));
       }
       if (response.quiz) {
         setQuizByDoc((prev) => ({ ...prev, [docId]: response.quiz! }));
+      }
+      if (response.studyPlan) {
+        setPlanByDoc((prev) => ({ ...prev, [docId]: response.studyPlan! }));
+      }
+      if (response.comparison) {
+        setComparisonByDoc((prev) => ({
+          ...prev,
+          [docId]: response.comparison!,
+        }));
       }
 
       const aiMsg: ChatMessage = {
@@ -186,10 +236,14 @@ export default function App() {
         content: response.reply,
         timestamp: new Date().toISOString(),
         selectedTool: response.selectedTool,
+        executedTools: response.executedTools,
         routingReason: response.routingReason,
         trace: response.trace,
         summary: response.summary,
         quiz: response.quiz,
+        studyPlan: response.studyPlan,
+        comparison: response.comparison,
+        followUpSuggestions: response.followUpSuggestions,
       };
 
       setChatByDoc((prev) => ({
@@ -214,6 +268,7 @@ export default function App() {
       }));
     } finally {
       setIsChatSending(false);
+      setLiveTrace([]);
     }
   };
 
@@ -269,6 +324,65 @@ export default function App() {
     }
   };
 
+  const handleGenerateStudyPlan = async (days: number, weakTopics: string[]) => {
+    if (!activeDoc) return;
+    const docId = activeDoc.docId;
+    setIsPlanLoading(true);
+    setPlanError(null);
+
+    try {
+      const res = await requestStudyPlan({
+        docId,
+        timeframeDays: days,
+        weakTopics,
+      });
+      if (res.studyPlan) {
+        setPlanByDoc((prev) => ({ ...prev, [docId]: res.studyPlan }));
+      }
+    } catch (err) {
+      setPlanError(
+        err instanceof Error ? err.message : 'Failed to generate study plan.',
+      );
+    } finally {
+      setIsPlanLoading(false);
+    }
+  };
+
+  const handleCompareDocuments = async (secondaryDocId: string) => {
+    if (!activeDoc) return;
+    const docId = activeDoc.docId;
+    setIsCompareLoading(true);
+    setCompareError(null);
+
+    try {
+      const res = await requestDocumentComparison({
+        docId,
+        secondaryDocId,
+      });
+      if (res.comparison) {
+        setComparisonByDoc((prev) => ({ ...prev, [docId]: res.comparison }));
+      }
+    } catch (err) {
+      setCompareError(
+        err instanceof Error ? err.message : 'Failed to compare documents.',
+      );
+    } finally {
+      setIsCompareLoading(false);
+    }
+  };
+
+  const handleAskAgentWeakTopics = (weakTopics: string[], prompt: string) => {
+    setActiveSection('chat');
+    void handleSendChat(prompt, weakTopics);
+  };
+
+  const handlePlanWeakTopics = (weakTopics: string[]) => {
+    const joined = weakTopics.join(', ');
+    setWeakTopicsInput(joined);
+    setActiveSection('planner');
+    void handleGenerateStudyPlan(timeframeDays, weakTopics);
+  };
+
   const handleQuickSummarize = () => {
     setActiveSection('summaries');
     if (activeDoc && !summaryByDoc[activeDoc.docId]) {
@@ -286,6 +400,10 @@ export default function App() {
   const currentMessages = activeDoc ? chatByDoc[activeDoc.docId] ?? [] : [];
   const currentSummary = activeDoc ? summaryByDoc[activeDoc.docId] ?? null : null;
   const currentQuiz = activeDoc ? quizByDoc[activeDoc.docId] ?? null : null;
+  const currentPlan = activeDoc ? planByDoc[activeDoc.docId] ?? null : null;
+  const currentComparison = activeDoc
+    ? comparisonByDoc[activeDoc.docId] ?? null
+    : null;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -381,9 +499,12 @@ export default function App() {
                 {activeSection === 'chat' && (
                   <ChatPage
                     activeDoc={activeDoc}
+                    documents={documents}
+                    mcpTools={mcpTools}
                     messages={currentMessages}
+                    liveTrace={liveTrace}
                     isSending={isChatSending}
-                    onSendMessage={handleSendChat}
+                    onSendMessage={(msg) => handleSendChat(msg)}
                     onClearChat={handleClearChat}
                     onNavigate={setActiveSection}
                     onTriggerUpload={() => headerFileInputRef.current?.click()}
@@ -414,6 +535,28 @@ export default function App() {
                     onChangeNumQuestions={setQuizCount}
                     onChangeDifficulty={setQuizDifficulty}
                     onGenerateQuiz={handleGenerateQuiz}
+                    onAskAgentWeakTopics={handleAskAgentWeakTopics}
+                    onPlanWeakTopics={handlePlanWeakTopics}
+                    onTriggerUpload={() => headerFileInputRef.current?.click()}
+                  />
+                )}
+
+                {activeSection === 'planner' && (
+                  <PlannerPage
+                    activeDoc={activeDoc}
+                    documents={documents}
+                    studyPlan={currentPlan}
+                    comparison={currentComparison}
+                    weakTopicsInput={weakTopicsInput}
+                    timeframeDays={timeframeDays}
+                    isPlanLoading={isPlanLoading}
+                    isCompareLoading={isCompareLoading}
+                    planError={planError}
+                    compareError={compareError}
+                    onChangeTimeframe={setTimeframeDays}
+                    onChangeWeakTopicsInput={setWeakTopicsInput}
+                    onGenerateStudyPlan={handleGenerateStudyPlan}
+                    onCompareDocuments={handleCompareDocuments}
                     onTriggerUpload={() => headerFileInputRef.current?.click()}
                   />
                 )}

@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Calendar,
   FileText,
   HelpCircle,
   LayoutDashboard,
@@ -34,7 +35,7 @@ const NAV_ITEMS: Array<{
   {
     id: 'chat',
     label: 'AI Chat',
-    description: 'Ask about notes',
+    description: 'Multi-step agent',
     icon: MessageSquare,
   },
   {
@@ -48,6 +49,12 @@ const NAV_ITEMS: Array<{
     label: 'Quiz Generator',
     description: 'Practice MCQs',
     icon: HelpCircle,
+  },
+  {
+    id: 'planner',
+    label: 'Study Planner',
+    description: 'Schedules & compare',
+    icon: Calendar,
   },
 ];
 

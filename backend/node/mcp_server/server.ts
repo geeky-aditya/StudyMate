@@ -6,8 +6,11 @@ import { z } from 'zod';
 import { documentStore } from '../tools/pdfReader.js';
 import {
   answerFromNotes,
+  compareTwoDocuments,
   generateQuizFromNotes,
+  generateStudyPlanFromNotes,
   generateSummaryFromNotes,
+  searchNotesPassages,
 } from '../tools/studyTools.js';
 
 function getActiveDocumentOrThrow(docId?: string) {
@@ -168,15 +171,20 @@ export function createStudyMateMcpServer(): McpServer {
           )
           .optional()
           .describe('Optional recent chat turns for conversational context.'),
+        retrievedContext: z
+          .string()
+          .optional()
+          .describe('Optional relevant excerpts retrieved by search_notes.'),
       },
     },
-    async ({ docId, question, history }) => {
+    async ({ docId, question, history, retrievedContext }) => {
       const doc = getActiveDocumentOrThrow(docId);
       const answer = await answerFromNotes(
         doc.text,
         doc.filename,
         question,
         history ?? [],
+        retrievedContext,
       );
       return {
         content: [
@@ -186,6 +194,118 @@ export function createStudyMateMcpServer(): McpServer {
               docId: doc.id,
               filename: doc.filename,
               answer,
+            }),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'search_notes',
+    {
+      title: 'Search Notes Passages',
+      description:
+        'Search the uploaded PDF text for the most relevant verbatim passages and citations matching a query.',
+      inputSchema: {
+        docId: z.string().optional().describe('Optional document ID to search.'),
+        query: z.string().min(1).describe('Keywords or question to match against notes.'),
+        maxMatches: z.number().int().min(1).max(6).optional(),
+      },
+    },
+    async ({ docId, query, maxMatches }) => {
+      const doc = getActiveDocumentOrThrow(docId);
+      const searchResult = searchNotesPassages(doc.text, query, maxMatches ?? 4);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              docId: doc.id,
+              filename: doc.filename,
+              ...searchResult,
+            }),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'generate_study_plan',
+    {
+      title: 'Generate Personalized Study Plan',
+      description:
+        'Create a structured day-by-day study schedule with active-recall tasks and self-check questions grounded in the uploaded PDF.',
+      inputSchema: {
+        docId: z.string().optional().describe('Optional document ID to plan around.'),
+        timeframeDays: z.number().int().min(1).max(14).optional(),
+        weakTopics: z.array(z.string()).optional(),
+      },
+    },
+    async ({ docId, timeframeDays, weakTopics }) => {
+      const doc = getActiveDocumentOrThrow(docId);
+      const studyPlan = await generateStudyPlanFromNotes(doc.text, doc.filename, {
+        timeframeDays: timeframeDays ?? 3,
+        weakTopics: weakTopics ?? [],
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              docId: doc.id,
+              filename: doc.filename,
+              studyPlan,
+            }),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'compare_documents',
+    {
+      title: 'Compare Two Uploaded PDFs',
+      description:
+        'Compare two uploaded PDF study documents to highlight shared themes, key differences, and a combined study strategy.',
+      inputSchema: {
+        docId: z.string().optional().describe('Primary document ID.'),
+        secondaryDocId: z
+          .string()
+          .optional()
+          .describe('Second document ID to compare against the primary PDF.'),
+      },
+    },
+    async ({ docId, secondaryDocId }) => {
+      const primary = getActiveDocumentOrThrow(docId);
+      const allDocs = documentStore.list();
+      const targetSecondaryId =
+        secondaryDocId && secondaryDocId !== primary.id
+          ? secondaryDocId
+          : allDocs.find((d) => d.id !== primary.id)?.id;
+
+      if (!targetSecondaryId) {
+        throw new Error(
+          'Upload at least two PDF documents to compare notes across files.',
+        );
+      }
+
+      const secondary = getActiveDocumentOrThrow(targetSecondaryId);
+      const comparison = await compareTwoDocuments(
+        { filename: primary.filename, text: primary.text },
+        { filename: secondary.filename, text: secondary.text },
+      );
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              docId: primary.id,
+              secondaryDocId: secondary.id,
+              comparison,
             }),
           },
         ],

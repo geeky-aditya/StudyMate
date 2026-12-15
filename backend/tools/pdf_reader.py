@@ -115,3 +115,4 @@ def list_documents() -> list[dict[str, Any]]:
     docs = list(index.get("documents", {}).values())
     docs.sort(key=lambda d: d.get("uploadedAt", ""), reverse=True)
     return docs
+

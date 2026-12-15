@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  Calendar,
   CheckCircle2,
   HelpCircle,
   Loader2,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   Upload,
@@ -25,6 +27,8 @@ interface QuizPageProps {
   onChangeNumQuestions: (count: number) => void;
   onChangeDifficulty: (difficulty: QuizDifficulty) => void;
   onGenerateQuiz: (count: number, difficulty: QuizDifficulty) => Promise<void>;
+  onAskAgentWeakTopics: (weakTopics: string[], prompt: string) => void;
+  onPlanWeakTopics: (weakTopics: string[]) => void;
   onTriggerUpload: () => void;
 }
 
@@ -40,6 +44,8 @@ export function QuizPage({
   onChangeNumQuestions,
   onChangeDifficulty,
   onGenerateQuiz,
+  onAskAgentWeakTopics,
+  onPlanWeakTopics,
   onTriggerUpload,
 }: QuizPageProps) {
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
@@ -92,11 +98,15 @@ export function QuizPage({
   const answeredCount = quiz
     ? quiz.questions.filter((q) => selectedAnswers[q.id] !== undefined).length
     : 0;
-  const correctCount =
+  const missedQuestions =
     quiz && isSubmitted
-      ? quiz.questions.filter((q) => selectedAnswers[q.id] === q.correctIndex).length
-      : 0;
-  const missedCount = totalQuestions - correctCount;
+      ? quiz.questions.filter((q) => selectedAnswers[q.id] !== q.correctIndex)
+      : [];
+  const missedTopics = Array.from(
+    new Set(missedQuestions.map((q) => q.topicTag).filter(Boolean)),
+  );
+  const correctCount = totalQuestions - missedQuestions.length;
+  const missedCount = missedQuestions.length;
   const scorePercent =
     totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
   const progressPercent =
@@ -220,65 +230,103 @@ export function QuizPage({
       ) : quiz ? (
         <div className="space-y-5">
           {isSubmitted && (
-            <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
-              <div className="flex items-center gap-5">
-                <div className="relative h-20 w-20 shrink-0">
-                  <svg className="h-20 w-20 -rotate-90" viewBox="0 0 72 72" aria-hidden="true">
-                    <circle
-                      cx="36"
-                      cy="36"
-                      r="30"
-                      fill="none"
-                      stroke="#e2e8f0"
-                      strokeWidth="6"
-                    />
-                    <circle
-                      cx="36"
-                      cy="36"
-                      r="30"
-                      fill="none"
-                      stroke={scorePercent >= 70 ? '#16a34a' : '#2563eb'}
-                      strokeWidth="6"
-                      strokeLinecap="round"
-                      strokeDasharray={ringCircumference}
-                      strokeDashoffset={ringOffset}
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex items-center justify-center font-mono text-base font-bold text-slate-900 tabular-nums">
-                    {scorePercent}%
+            <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
+                <div className="flex items-center gap-5">
+                  <div className="relative h-20 w-20 shrink-0">
+                    <svg className="h-20 w-20 -rotate-90" viewBox="0 0 72 72" aria-hidden="true">
+                      <circle
+                        cx="36"
+                        cy="36"
+                        r="30"
+                        fill="none"
+                        stroke="#e2e8f0"
+                        strokeWidth="6"
+                      />
+                      <circle
+                        cx="36"
+                        cy="36"
+                        r="30"
+                        fill="none"
+                        stroke={scorePercent >= 70 ? '#16a34a' : '#2563eb'}
+                        strokeWidth="6"
+                        strokeLinecap="round"
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={ringOffset}
+                      />
+                    </svg>
+                    <div className="absolute inset-0 flex items-center justify-center font-mono text-base font-bold text-slate-900 tabular-nums">
+                      {scorePercent}%
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-500">Quiz Results</p>
+                    <h3 className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                      {correctCount} / {totalQuestions} Correct
+                    </h3>
+                    <p className="text-sm text-slate-600 mt-1">
+                      {missedCount === 0
+                        ? 'Perfect score across all questions.'
+                        : `${missedCount} ${missedCount === 1 ? 'question' : 'questions'} to review below.`}
+                    </p>
                   </div>
                 </div>
-                <div>
-                  <p className="text-xs font-medium text-slate-500">Quiz Results</p>
-                  <h3 className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-0.5">
-                    {correctCount} / {totalQuestions} Correct
-                  </h3>
-                  <p className="text-sm text-slate-600 mt-1">
-                    {missedCount === 0
-                      ? 'Perfect score across all questions.'
-                      : `${missedCount} ${missedCount === 1 ? 'question' : 'questions'} to review below.`}
-                  </p>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleRetake}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    <span>Retake</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerate()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-violet-700 transition-colors"
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Generate New Quiz</span>
+                  </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleRetake}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-                >
-                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                  <span>Retake</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleGenerate()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-violet-700 transition-colors"
-                >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  <span>Generate New Quiz</span>
-                </button>
-              </div>
+              {missedCount > 0 && (
+                <div className="border-t border-slate-200/80 pt-4 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-slate-600">
+                    Need help on missed topics{missedTopics.length > 0 ? ` (${missedTopics.join(', ')})` : ''}?
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const topicList = missedTopics.join(', ');
+                        const qList = missedQuestions
+                          .map((q) => `"${q.question}"`)
+                          .slice(0, 3)
+                          .join('; ');
+                        onAskAgentWeakTopics(
+                          missedTopics,
+                          `I missed quiz questions on ${topicList || 'these concepts'} (${qList}). Please explain the underlying concepts step by step using my notes.`,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100/70 transition-colors"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Explain Missed Topics in AI Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onPlanWeakTopics(missedTopics)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                    >
+                      <Calendar className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                      <span>Build Plan for Weak Topics</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

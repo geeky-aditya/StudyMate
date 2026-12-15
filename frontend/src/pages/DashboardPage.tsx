@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   BookOpenCheck,
+  Calendar,
   FileText,
   HelpCircle,
   MessageSquare,
@@ -79,6 +80,16 @@ export function DashboardPage({
       iconBg: 'from-indigo-600 to-violet-600',
       onClick: onQuickQuiz,
     },
+    {
+      id: 'planner',
+      title: 'Study Planner & Compare',
+      description:
+        'Generate day-by-day revision schedules with self-check checkpoints or compare two uploaded PDFs side by side.',
+      actionLabel: 'Open Study Planner',
+      icon: Calendar,
+      iconBg: 'from-emerald-600 to-teal-700',
+      onClick: () => onNavigate('planner'),
+    },
   ];
 
   return (
@@ -155,7 +166,7 @@ export function DashboardPage({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {quickActions.map((card) => {
             const Icon = card.icon;
             return (

@@ -118,6 +118,47 @@ export interface StudyQuiz {
   questions: QuizQuestion[];
 }
 
+export interface StudyPlanSession {
+  id: string;
+  dayLabel: string;
+  topic: string;
+  durationMinutes: number;
+  activities: string[];
+  checkpointQuestion: string;
+  checkpointAnswer: string;
+}
+
+export interface StudyPlan {
+  title: string;
+  goal: string;
+  timeframeDays: number;
+  totalHours: number;
+  sessions: StudyPlanSession[];
+}
+
+export interface DocumentComparison {
+  title: string;
+  docAName: string;
+  docBName: string;
+  overview: string;
+  sharedThemes: string[];
+  keyDifferences: Array<{
+    aspect: string;
+    docAPoint: string;
+    docBPoint: string;
+  }>;
+  studyRecommendation: string;
+}
+
+export interface NoteSearchResult {
+  query: string;
+  matches: Array<{
+    chunkIndex: number;
+    score: number;
+    excerpt: string;
+  }>;
+}
+
 export type SummaryFocus = 'comprehensive' | 'exam_cram' | 'key_concepts';
 
 function parseJsonResponse<T>(raw: string, label: string): T {
@@ -131,6 +172,85 @@ function parseJsonResponse<T>(raw: string, label: string): T {
     throw new Error(`The AI model returned an empty ${label}.`);
   }
   return JSON.parse(cleaned) as T;
+}
+
+export function searchNotesPassages(
+  notesText: string,
+  query: string,
+  maxMatches = 4,
+): NoteSearchResult {
+  const normalized = notesText.trim();
+  if (!normalized) {
+    return { query, matches: [] };
+  }
+
+  // Split into ~700-char overlapping chunks on paragraph/sentence boundaries
+  const paragraphs = normalized
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  let buffer = '';
+  for (const para of paragraphs) {
+    if (buffer.length + para.length + 2 <= 750) {
+      buffer = buffer ? `${buffer}\n\n${para}` : para;
+    } else {
+      if (buffer) chunks.push(buffer);
+      if (para.length > 750) {
+        for (let i = 0; i < para.length; i += 650) {
+          chunks.push(para.slice(i, i + 750));
+        }
+        buffer = '';
+      } else {
+        buffer = para;
+      }
+    }
+  }
+  if (buffer) chunks.push(buffer);
+
+  const stopWords = new Set([
+    'what', 'when', 'where', 'which', 'who', 'why', 'how', 'the', 'and', 'for',
+    'that', 'this', 'with', 'from', 'about', 'into', 'your', 'these', 'those',
+    'explain', 'describe', 'tell', 'notes', 'summary', 'summarize', 'quiz',
+    'please', 'could', 'would', 'should', 'can', 'are', 'was', 'were',
+  ]);
+
+  const tokens = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !stopWords.has(t));
+
+  const scored = chunks.map((chunk, idx) => {
+    const lower = chunk.toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      if (lower.includes(token)) {
+        const occurrences = lower.split(token).length - 1;
+        score += 1 + Math.min(3, occurrences * 0.5);
+      }
+    }
+    return { chunkIndex: idx + 1, score: Number(score.toFixed(2)), excerpt: chunk };
+  });
+
+  const ranked = scored
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxMatches);
+
+  if (ranked.length === 0) {
+    return {
+      query,
+      matches: chunks.slice(0, Math.min(2, maxMatches)).map((excerpt, i) => ({
+        chunkIndex: i + 1,
+        score: 0.1,
+        excerpt,
+      })),
+    };
+  }
+
+  return { query, matches: ranked };
 }
 
 export async function generateSummaryFromNotes(
@@ -286,20 +406,180 @@ export async function generateQuizFromNotes(
   return parsed;
 }
 
+export async function generateStudyPlanFromNotes(
+  notesText: string,
+  filename: string,
+  options: { timeframeDays?: number; weakTopics?: string[] } = {},
+): Promise<StudyPlan> {
+  const timeframeDays = Math.min(14, Math.max(1, options.timeframeDays ?? 3));
+  const weakTopics = (options.weakTopics ?? []).filter((t) => t.trim().length > 0);
+  const sessionTarget = timeframeDays === 1 ? 4 : Math.min(7, Math.max(3, timeframeDays));
+
+  const weakInstruction =
+    weakTopics.length > 0
+      ? `The student struggled with these topics and needs extra reinforcement on them first: ${weakTopics.join(', ')}.`
+      : 'Sequence topics logically from foundational principles to synthesis and exam practice.';
+
+  const systemInstruction = `You are an expert academic study coach. Create a realistic, actionable ${timeframeDays}-day study plan (${sessionTarget} focused study sessions) strictly grounded in the uploaded PDF notes. ${weakInstruction} Include concrete study activities (active recall, self-testing, concept mapping) and one self-check checkpoint question + concise answer per session.`;
+  const userPrompt = `Filename: ${filename}\nTimeframe: ${timeframeDays} day(s)\nWeak Topics: ${weakTopics.length > 0 ? weakTopics.join(', ') : 'None specified'}\n\nNotes Content:\n"""\n${truncateNotesForContext(notesText)}\n"""\n\nGenerate a structured study plan.`;
+
+  let parsed: StudyPlan;
+
+  if (hasOpenAiKey()) {
+    const raw = await callOpenAiChat({
+      systemInstruction: `${systemInstruction} Return valid JSON matching: {"title": string, "goal": string, "timeframeDays": number, "totalHours": number, "sessions": [{"id": string, "dayLabel": string, "topic": string, "durationMinutes": number, "activities": [string], "checkpointQuestion": string, "checkpointAnswer": string}]}`,
+      userPrompt,
+      jsonMode: true,
+    });
+    parsed = parseJsonResponse<StudyPlan>(raw, 'study plan');
+  } else {
+    const ai = getAiClient();
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: userPrompt,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            goal: { type: Type.STRING },
+            timeframeDays: { type: Type.INTEGER },
+            totalHours: { type: Type.NUMBER },
+            sessions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING },
+                  dayLabel: { type: Type.STRING },
+                  topic: { type: Type.STRING },
+                  durationMinutes: { type: Type.INTEGER },
+                  activities: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  checkpointQuestion: { type: Type.STRING },
+                  checkpointAnswer: { type: Type.STRING },
+                },
+                required: [
+                  'id',
+                  'dayLabel',
+                  'topic',
+                  'durationMinutes',
+                  'activities',
+                  'checkpointQuestion',
+                  'checkpointAnswer',
+                ],
+              },
+            },
+          },
+          required: ['title', 'goal', 'timeframeDays', 'totalHours', 'sessions'],
+        },
+      },
+    });
+    parsed = parseJsonResponse<StudyPlan>(response.text ?? '', 'study plan');
+  }
+
+  parsed.timeframeDays = timeframeDays;
+  parsed.sessions = (parsed.sessions ?? []).map((s, idx) => ({
+    ...s,
+    id: s.id || `session-${idx + 1}`,
+    durationMinutes: Math.max(15, Number(s.durationMinutes) || 35),
+    activities: Array.isArray(s.activities) ? s.activities : [],
+  }));
+  if (!parsed.totalHours || parsed.totalHours <= 0) {
+    const totalMins = parsed.sessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+    parsed.totalHours = Number((totalMins / 60).toFixed(1));
+  }
+
+  return parsed;
+}
+
+export async function compareTwoDocuments(
+  docA: { filename: string; text: string },
+  docB: { filename: string; text: string },
+): Promise<DocumentComparison> {
+  const systemInstruction =
+    'You are a scholarly synthesis tutor. Compare the two uploaded PDF study documents accurately and concisely. Highlight shared themes, concrete differences across aspects/methods/definitions, and how a student should study them together. Stay strictly grounded in the text of both documents.';
+  const userPrompt = `Document A (${docA.filename}):\n"""\n${truncateNotesForContext(docA.text, 30000)}\n"""\n\nDocument B (${docB.filename}):\n"""\n${truncateNotesForContext(docB.text, 30000)}\n"""\n\nCompare Document A and Document B.`;
+
+  let parsed: DocumentComparison;
+
+  if (hasOpenAiKey()) {
+    const raw = await callOpenAiChat({
+      systemInstruction: `${systemInstruction} Return valid JSON matching: {"title": string, "docAName": string, "docBName": string, "overview": string, "sharedThemes": [string], "keyDifferences": [{"aspect": string, "docAPoint": string, "docBPoint": string}], "studyRecommendation": string}`,
+      userPrompt,
+      jsonMode: true,
+    });
+    parsed = parseJsonResponse<DocumentComparison>(raw, 'document comparison');
+  } else {
+    const ai = getAiClient();
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: userPrompt,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            docAName: { type: Type.STRING },
+            docBName: { type: Type.STRING },
+            overview: { type: Type.STRING },
+            sharedThemes: { type: Type.ARRAY, items: { type: Type.STRING } },
+            keyDifferences: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  aspect: { type: Type.STRING },
+                  docAPoint: { type: Type.STRING },
+                  docBPoint: { type: Type.STRING },
+                },
+                required: ['aspect', 'docAPoint', 'docBPoint'],
+              },
+            },
+            studyRecommendation: { type: Type.STRING },
+          },
+          required: [
+            'title',
+            'docAName',
+            'docBName',
+            'overview',
+            'sharedThemes',
+            'keyDifferences',
+            'studyRecommendation',
+          ],
+        },
+      },
+    });
+    parsed = parseJsonResponse<DocumentComparison>(response.text ?? '', 'document comparison');
+  }
+
+  parsed.docAName = docA.filename;
+  parsed.docBName = docB.filename;
+  return parsed;
+}
+
 export async function answerFromNotes(
   notesText: string,
   filename: string,
   question: string,
   history: Array<{ role: string; content: string }> = [],
+  retrievedContext?: string,
 ): Promise<string> {
   const systemInstruction =
-    'You are StudyMate AI, a patient and precise academic tutor. Answer the student’s question primarily and faithfully using the uploaded PDF notes. Use clear headings, concise bullet points, and bold key terms where helpful. If the notes do not contain enough information to fully answer part of the question, state clearly what is missing from the notes before offering brief general academic context.';
+    'You are StudyMate AI, a patient and precise academic tutor. Answer the student’s question primarily and faithfully using the uploaded PDF notes. Use clear headings, concise bullet points, and bold key terms where helpful. When relevant evidence excerpts are provided, anchor your explanation directly to them. If the notes do not contain enough information to fully answer part of the question, state clearly what is missing from the notes before offering brief general academic context.';
+
+  const evidenceSection = retrievedContext
+    ? `\nMost Relevant Note Excerpts Found by Search:\n"""\n${retrievedContext}\n"""\n`
+    : '';
 
   if (hasOpenAiKey()) {
     return callOpenAiChat({
       systemInstruction,
       history,
-      userPrompt: `Uploaded Notes (${filename}):\n"""\n${truncateNotesForContext(notesText)}\n"""\n\nStudent Question: ${question}`,
+      userPrompt: `Uploaded Notes (${filename}):\n"""\n${truncateNotesForContext(notesText)}\n"""${evidenceSection}\nStudent Question: ${question}`,
     });
   }
 
@@ -315,6 +595,7 @@ export async function answerFromNotes(
     '"""',
     truncateNotesForContext(notesText),
     '"""',
+    evidenceSection,
     recentHistory ? `\nRecent Conversation:\n${recentHistory}` : '',
     `\nStudent Question: ${question}`,
   ]

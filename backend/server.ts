@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { runStudyAgent } from './node/agent/graph.js';
 import { createConnectedMcpSession } from './node/mcp_server/server.js';
@@ -29,6 +28,8 @@ const upload = multer({
 const chatSchema = z.object({
   message: z.string().trim().min(1, 'Please enter a message or question.'),
   docId: z.string().optional(),
+  secondaryDocId: z.string().optional(),
+  weakTopics: z.array(z.string()).optional(),
   history: z
     .array(
       z.object({
@@ -48,6 +49,17 @@ const quizSchema = z.object({
   docId: z.string().optional(),
   numQuestions: z.number().int().min(3).max(10).optional(),
   difficulty: z.enum(['foundational', 'exam_level']).optional(),
+});
+
+const studyPlanSchema = z.object({
+  docId: z.string().optional(),
+  timeframeDays: z.number().int().min(1).max(14).optional(),
+  weakTopics: z.array(z.string()).optional(),
+});
+
+const compareSchema = z.object({
+  docId: z.string().optional(),
+  secondaryDocId: z.string().optional(),
 });
 
 async function startServer() {
@@ -157,7 +169,11 @@ async function startServer() {
       const result = await runStudyAgent({
         message: parsed.data.message,
         docId: activeDoc.id,
+        secondaryDocId: parsed.data.secondaryDocId,
         history: parsed.data.history ?? [],
+        toolOptions: parsed.data.weakTopics
+          ? { weakTopics: parsed.data.weakTopics }
+          : undefined,
       });
 
       res.json({
@@ -165,16 +181,85 @@ async function startServer() {
         filename: activeDoc.filename,
         reply: result.reply,
         selectedTool: result.selectedTool,
+        executedTools: result.executedTools,
         routingReason: result.routingReason,
         discoveredTools: result.discoveredTools,
         summary: result.summary,
         quiz: result.quiz,
+        studyPlan: result.studyPlan,
+        comparison: result.comparison,
+        followUpSuggestions: result.followUpSuggestions,
         trace: result.trace,
       });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Failed to process agent request.';
       res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/agent/chat/stream', async (req: Request, res: Response) => {
+    const parsed = chatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid chat request.',
+      });
+      return;
+    }
+
+    const activeDoc = documentStore.get(parsed.data.docId);
+    if (!activeDoc) {
+      res.status(400).json({
+        error: 'Please upload a PDF document before asking StudyMate AI.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      const result = await runStudyAgent({
+        message: parsed.data.message,
+        docId: activeDoc.id,
+        secondaryDocId: parsed.data.secondaryDocId,
+        history: parsed.data.history ?? [],
+        toolOptions: parsed.data.weakTopics
+          ? { weakTopics: parsed.data.weakTopics }
+          : undefined,
+        onTrace: (step) => {
+          sendEvent('trace', step);
+        },
+      });
+
+      sendEvent('result', {
+        docId: activeDoc.id,
+        filename: activeDoc.filename,
+        reply: result.reply,
+        selectedTool: result.selectedTool,
+        executedTools: result.executedTools,
+        routingReason: result.routingReason,
+        discoveredTools: result.discoveredTools,
+        summary: result.summary,
+        quiz: result.quiz,
+        studyPlan: result.studyPlan,
+        comparison: result.comparison,
+        followUpSuggestions: result.followUpSuggestions,
+        trace: result.trace,
+      });
+      res.end();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to process agent request.';
+      sendEvent('error', { error: message });
+      res.end();
     }
   });
 
@@ -260,6 +345,86 @@ async function startServer() {
     }
   });
 
+  app.post('/api/study-plan', async (req: Request, res: Response) => {
+    const parsed = studyPlanSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid study plan request.',
+      });
+      return;
+    }
+
+    const activeDoc = documentStore.get(parsed.data.docId);
+    if (!activeDoc) {
+      res.status(400).json({
+        error: 'Please upload a PDF document before generating a study plan.',
+      });
+      return;
+    }
+
+    try {
+      const timeframeDays = parsed.data.timeframeDays ?? 3;
+      const weakTopics = parsed.data.weakTopics ?? [];
+      const result = await runStudyAgent({
+        message: `Create a ${timeframeDays}-day study plan for ${activeDoc.filename}.`,
+        docId: activeDoc.id,
+        preferredTool: 'generate_study_plan',
+        toolOptions: { timeframeDays, weakTopics },
+      });
+
+      res.json({
+        docId: activeDoc.id,
+        filename: activeDoc.filename,
+        studyPlan: result.studyPlan,
+        selectedTool: result.selectedTool,
+        trace: result.trace,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to generate study plan.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/compare', async (req: Request, res: Response) => {
+    const parsed = compareSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid comparison request.',
+      });
+      return;
+    }
+
+    const activeDoc = documentStore.get(parsed.data.docId);
+    if (!activeDoc) {
+      res.status(400).json({
+        error: 'Please upload a PDF document first.',
+      });
+      return;
+    }
+
+    try {
+      const result = await runStudyAgent({
+        message: `Compare ${activeDoc.filename} with another uploaded PDF.`,
+        docId: activeDoc.id,
+        secondaryDocId: parsed.data.secondaryDocId,
+        preferredTool: 'compare_documents',
+        toolOptions: { secondaryDocId: parsed.data.secondaryDocId },
+      });
+
+      res.json({
+        docId: activeDoc.id,
+        comparison: result.comparison,
+        selectedTool: result.selectedTool,
+        trace: result.trace,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to compare documents.';
+      res.status(400).json({ error: message });
+    }
+  });
+
   // Error handler for unexpected JSON/API errors
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     res.status(500).json({ error: err.message || 'Internal server error' });
@@ -268,10 +433,11 @@ async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

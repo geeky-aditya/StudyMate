@@ -28,14 +28,7 @@ function getRouterAiClient(): GoogleGenAI {
       'No AI API key is configured. Set OPENAI_API_KEY or GEMINI_API_KEY in your environment variables.',
     );
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  return new GoogleGenAI({ apiKey });
 }
 
 function appendTrace(

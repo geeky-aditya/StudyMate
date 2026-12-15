@@ -1,3 +1,4 @@
+import dotenv from 'dotenv';
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
@@ -6,6 +7,8 @@ import { z } from 'zod';
 import { runStudyAgent } from './node/agent/graph.js';
 import { createConnectedMcpSession } from './node/mcp_server/server.js';
 import { documentStore, extractAndStorePdf } from './node/tools/pdfReader.js';
+
+dotenv.config({ path: path.resolve(process.cwd(), 'backend/.env') });
 
 const PORT = Number(process.env.PORT || 3000);
 
